@@ -1,0 +1,29 @@
+# cargo-release 配置：https://github.com/crate-ci/cargo-release
+# 发版入口是 scripts/release.sh（先由 tools/release.py 计算版本号，再调 cargo release）。
+#
+# 流程（直接提交到 main）：
+#   1. scripts/release.sh 在 main 上运行 cargo release --execute --no-tag --no-push：
+#      bump 版本、CHANGELOG hook、提交 chore(release): vX.Y.Z，然后由脚本 push main。
+#   2. .github/workflows/release-tag.yml 识别到 release 提交，测试通过后打 tag 并推送
+#      （用 RELEASE_PAT，GITHUB_TOKEN 推的 tag 不会触发其他 workflow），
+#      tag 推送触发 cargo-dist 的 release workflow 完成构建、GitHub Release 与 Homebrew tap 更新。
+
+# 不发布到 crates.io，仅在 GitHub 发版（二进制分发由 cargo-dist 接管）。
+publish = false
+
+# 打 tag 由 CI（release-tag.yml）负责；push main 由 scripts/release.sh 负责。
+tag = false
+push = false
+
+# release 提交信息（Conventional Commits）。release-tag.yml 靠它识别 release 提交。
+pre-release-commit-message = "chore(release): v{{version}}"
+
+# 依据 PREV_VERSION..HEAD 的 Conventional Commits 重写 CHANGELOG.md
+# （cargo-release 会把它对 CHANGELOG.md 的改动一并纳入 release 提交）。
+pre-release-hook = ["python3", "tools/release.py", "changelog"]
+
+# 不发布 crate，跳过 cargo publish --dry-run 校验。
+verify = false
+
+# 只允许在 main 分支发版。
+allow-branch = ["main"]

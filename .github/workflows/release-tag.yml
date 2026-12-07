@@ -1,0 +1,99 @@
+# 发版第二步：scripts/release.sh 把 release 提交（chore(release): vX.Y.Z）推到 main 后，
+# 先跑测试门禁，通过后为 Cargo.toml 中的版本创建并推送 annotated tag vX.Y.Z；
+# tag 推送触发 cargo-dist 生成的 release.yml（编译、GitHub Release、Homebrew tap）。
+#
+# 只有 head 提交是 release 提交时才跑测试/打 tag；普通提交直接跳过。
+# 也支持 workflow_dispatch 手动触发（用于补发未打的 tag），可用 skip-tests 跳过测试。
+#
+# 门禁放在打 tag 之前：tag 是 release.yml 的唯一触发源，在这里卡住就不会产生
+# 空的 GitHub Release。
+#
+# 注意一：必须用 PAT（secret RELEASE_PAT）推 tag——用默认 GITHUB_TOKEN 推送的 tag
+# 不会触发 on: push: tags 的其他 workflow（GitHub 防事件递归规则）。
+# 注意二：checkout 会把 GITHUB_TOKEN 持久化为 http.extraHeader，优先级高于 push URL
+# 中的凭据，不移除会以 github-actions[bot] 身份推送而被拒绝。
+#
+# 幂等：版本对应的 tag 已存在时直接成功；失败后可 re-run 或手动 dispatch。
+name: Release Tag
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      skip-tests:
+        description: "Skip the test gate when re-issuing a missing tag"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: >-
+      ${{
+        (github.event_name == 'workflow_dispatch' && inputs.skip-tests != true) ||
+        (github.event_name == 'push' && contains(github.event.head_commit.message, 'chore(release): v'))
+      }}
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run fmt + clippy + tests
+        run: ./scripts/test.sh
+
+  tag:
+    needs:
+      - test
+    # test 被跳过时（普通 push / 手动 skip-tests）放行；失败时不打 tag。
+    if: ${{ always() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create and push tag
+        env:
+          RELEASE_PAT: ${{ secrets.RELEASE_PAT }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          tag="v${version}"
+          echo "Resolved version: ${version}"
+
+          if git ls-remote --tags origin "refs/tags/${tag}" | grep -q .; then
+            echo "Tag ${tag} already exists; nothing to do."
+            exit 0
+          fi
+
+          # 仅 release 提交打 tag；workflow_dispatch 视为补发，跳过此检查。
+          if [[ "${{ github.event_name }}" != "workflow_dispatch" ]]; then
+            if ! git log -1 --pretty=%B | grep -Fq "chore(release): ${tag}"; then
+              echo "Head commit is not the release commit for ${tag}; skipping tag creation."
+              exit 0
+            fi
+          fi
+
+          if [[ -z "${RELEASE_PAT}" ]]; then
+            echo "error: secret RELEASE_PAT is not configured; cannot push tag ${tag}" >&2
+            exit 1
+          fi
+
+          git config --local --unset-all "http.https://github.com/.extraheader" || true
+
+          git config user.name "github-actions[release-tag]"
+          git config user.email "github-actions[release-tag]@users.noreply.github.com"
+          git tag -a "${tag}" -m "chore(release): ${tag}"
+          git push "https://x-access-token:${RELEASE_PAT}@github.com/${GITHUB_REPOSITORY}.git" "${tag}"
+          echo "Pushed ${tag}; the cargo-dist release workflow will now build and publish."
