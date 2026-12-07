@@ -1,0 +1,29 @@
+[package]
+name = "ripple"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Launch splash local models from saved profiles"
+license = "MIT"
+readme = "README.md"
+homepage = "https://github.com/shaunxu/ripple"
+repository = "https://github.com/shaunxu/ripple"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+dirs = "7.0.0"
+inquire = "0.9.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+shlex = "2.0.1"
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+tempfile = "3.27.0"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
