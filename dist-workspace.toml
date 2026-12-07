@@ -19,3 +19,5 @@ tap = "shaunxu/homebrew-tap"
 publish-jobs = ["homebrew"]
 # Whether to install an updater program
 install-updater = false
+# Build this package even though it is not published to crates.io
+dist = true

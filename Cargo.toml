@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 description = "Launch splash local models from saved profiles"
 license = "MIT"
+publish = false
 readme = "README.md"
 homepage = "https://github.com/shaunxu/ripple"
 repository = "https://github.com/shaunxu/ripple"
