@@ -18,6 +18,15 @@ impl Env {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("model")).unwrap();
         fs::create_dir(dir.path().join("draft")).unwrap();
+        fs::write(dir.path().join("model/mmproj-F16.gguf"), "").unwrap();
+        // A stand-in splash that echoes its arguments and exits with 7.
+        let fake = dir.path().join("fake-splash");
+        fs::write(&fake, "#!/bin/sh\necho \"FAKE $*\"\nexit 7\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         Self { dir }
     }
 
@@ -32,7 +41,7 @@ impl Env {
     fn cmd(&self) -> Command {
         let mut c = Command::cargo_bin("ripple").unwrap();
         c.env("RIPPLE_CONFIG", self.config())
-            .env("RIPPLE_SPLASH_BIN", self.path("no-such-splash"));
+            .env("RIPPLE_SPLASH_BIN", self.path("fake-splash"));
         c
     }
 
@@ -110,29 +119,145 @@ fn load_unknown_profile_fails() {
 }
 
 #[test]
-fn missing_splash_binary_is_reported() {
+fn missing_splash_fails_before_doing_anything() {
     let env = Env::new();
     env.save_model_1();
+    let missing = env.path("no-such-splash");
+    // Fails even for an unknown profile or a would-be save: the check comes first.
     env.cmd()
+        .env("RIPPLE_SPLASH_BIN", &missing)
+        .args(["serve", "--load", "nope"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("未找到 splash 命令"));
+    env.cmd()
+        .env("RIPPLE_SPLASH_BIN", &missing)
+        .args(["serve", "--model", "a/b", "--save", "other"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("未找到 splash 命令"));
+    assert!(read_json(&env.config())["profiles"].get("other").is_none());
+    // Interactive mode is never entered either.
+    env.cmd()
+        .env("RIPPLE_SPLASH_BIN", &missing)
+        .arg("serve")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("未找到 splash 命令"));
+}
+
+#[test]
+fn splash_is_looked_up_in_path() {
+    let env = Env::new();
+    env.save_model_1();
+    let bin_dir = env.path("bin");
+    fs::create_dir(&bin_dir).unwrap();
+    fs::copy(env.path("fake-splash"), bin_dir.join("splash")).unwrap();
+    env.cmd()
+        .env_remove("RIPPLE_SPLASH_BIN")
+        .env("PATH", &bin_dir)
+        .args(["serve", "--load", "model-1"])
+        .assert()
+        .code(7)
+        .stdout(predicate::str::contains("FAKE serve"));
+    env.cmd()
+        .env_remove("RIPPLE_SPLASH_BIN")
+        .env("PATH", env.path("model"))
         .args(["serve", "--load", "model-1"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("请确认 splash 已安装"));
+        .stderr(predicate::str::contains("未找到 splash 命令（splash）"));
+}
+
+#[test]
+fn dry_run_and_list_work_without_splash() {
+    let env = Env::new();
+    env.save_model_1();
+    let missing = env.path("no-such-splash");
+    env.cmd()
+        .env("RIPPLE_SPLASH_BIN", &missing)
+        .args(["serve", "--load", "model-1", "--dry-run"])
+        .assert()
+        .success();
+    env.cmd()
+        .env("RIPPLE_SPLASH_BIN", &missing)
+        .arg("list")
+        .assert()
+        .success();
+}
+
+#[test]
+fn vision_and_cache_flags() {
+    let env = Env::new();
+    let mmproj = env.path("model/mmproj-F16.gguf");
+    env.cmd()
+        .args(["serve", "--model", "a/b", "--model-dir"])
+        .arg(env.path("model"))
+        .arg("--mmproj")
+        .arg(&mmproj)
+        .args(["--persistent-cache", "--save", "vision", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "--mmproj {}",
+            mmproj.display()
+        )))
+        .stdout(predicate::str::contains("--persistent-cache"));
+    let saved = &read_json(&env.config())["profiles"]["vision"];
+    assert_eq!(saved["mmproj"], mmproj.to_str().unwrap());
+    assert_eq!(saved["persistent_cache"], true);
+
+    // --language-only on the command line drops the saved projector.
+    env.cmd()
+        .args(["serve", "--load", "vision", "--language-only"])
+        .args(["--no-persistent-cache", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--language-only"))
+        .stdout(predicate::str::contains("--mmproj").not())
+        .stdout(predicate::str::contains("--persistent-cache").not());
+}
+
+#[test]
+fn vision_flag_errors() {
+    let env = Env::new();
+    // Both on the command line.
+    env.cmd()
+        .args([
+            "serve",
+            "--model",
+            "a/b",
+            "--language-only",
+            "--mmproj",
+            "x",
+        ])
+        .assert()
+        .failure();
+    // Projector without a model directory.
+    env.cmd()
+        .args(["serve", "--model", "a/b", "--mmproj"])
+        .arg(env.path("model/mmproj-F16.gguf"))
+        .arg("--dry-run")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("需要同时指定模型目录"));
+    // Projector that is not a file.
+    env.cmd()
+        .args(["serve", "--model", "a/b", "--model-dir"])
+        .arg(env.path("model"))
+        .arg("--mmproj")
+        .arg(env.path("draft"))
+        .arg("--dry-run")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("文件不存在"));
 }
 
 #[test]
 fn exec_replaces_process_with_splash() {
     let env = Env::new();
     env.save_model_1();
-    let fake = env.path("fake-splash");
-    fs::write(&fake, "#!/bin/sh\necho \"FAKE $*\"\nexit 7\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    }
     env.cmd()
-        .env("RIPPLE_SPLASH_BIN", &fake)
         .args(["serve", "--load", "model-1"])
         .assert()
         .code(7)

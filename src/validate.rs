@@ -27,6 +27,39 @@ pub fn existing_dir(input: &str) -> Result<String, String> {
     }
 }
 
+/// Expands the path and checks that it is an existing file.
+pub fn existing_file(input: &str) -> Result<String, String> {
+    let path = expand_path(input);
+    if path.is_file() {
+        Ok(path.to_string_lossy().into_owned())
+    } else {
+        Err(format!("文件不存在: {}", path.display()))
+    }
+}
+
+/// Finds a vision projector (`mmproj*.gguf`, case-insensitive) in the model
+/// directory; the first match by name when there are several.
+pub fn find_mmproj(model_dir: &str) -> Option<String> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(model_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            name.starts_with("mmproj") && name.ends_with(".gguf")
+        })
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .next()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 fn split_number(s: &str) -> (&str, &str) {
     let idx = s
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -123,6 +156,32 @@ mod tests {
         assert_eq!(expand_path("/x/y/"), PathBuf::from("/x/y"));
         assert_eq!(expand_path("/x/./y"), PathBuf::from("/x/y"));
         assert_eq!(expand_path("/"), PathBuf::from("/"));
+    }
+
+    #[test]
+    fn finds_mmproj_in_model_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_str().unwrap();
+        assert_eq!(find_mmproj(d), None);
+        std::fs::write(dir.path().join("model-Q4.gguf"), "").unwrap();
+        std::fs::write(dir.path().join("mmproj-notes.txt"), "").unwrap();
+        assert_eq!(find_mmproj(d), None);
+        std::fs::write(dir.path().join("mmproj-F16.gguf"), "").unwrap();
+        std::fs::write(dir.path().join("MMPROJ-BF16.GGUF"), "").unwrap();
+        assert_eq!(
+            find_mmproj(d),
+            Some(dir.path().join("MMPROJ-BF16.GGUF").to_string_lossy().into())
+        );
+        assert_eq!(find_mmproj("/definitely/not/here"), None);
+    }
+
+    #[test]
+    fn existing_file_rejects_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.gguf");
+        std::fs::write(&f, "").unwrap();
+        assert!(existing_file(f.to_str().unwrap()).is_ok());
+        assert!(existing_file(dir.path().to_str().unwrap()).is_err());
     }
 
     #[test]

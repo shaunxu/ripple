@@ -16,6 +16,12 @@ pub struct Profile {
     pub model_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_model: Option<String>,
+    /// Local GGUF vision projector (`--mmproj`); needs `model_dir`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj: Option<String>,
+    /// Skip vision loading (`--language-only`); conflicts with `mmproj`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub language_only: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub offline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -26,6 +32,9 @@ pub struct Profile {
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_model_name: Option<String>,
+    /// Keep the SSD cache across restarts (`--persistent-cache`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub persistent_cache: bool,
     /// Extra arguments passed verbatim to `splash serve`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
@@ -47,11 +56,18 @@ impl Profile {
         push("model", &self.model);
         push("model_dir", &self.model_dir);
         push("draft_model", &self.draft_model);
+        push("mmproj", &self.mmproj);
         push("max_memory", &self.max_memory);
         push("max_context", &self.max_context);
         push("served_model_name", &self.served_model_name);
-        if self.offline {
-            out.push(("offline", "true".into()));
+        for (k, on) in [
+            ("offline", self.offline),
+            ("language_only", self.language_only),
+            ("persistent_cache", self.persistent_cache),
+        ] {
+            if on {
+                out.push((k, "true".into()));
+            }
         }
         if let Some(p) = self.port {
             out.push(("port", p.to_string()));

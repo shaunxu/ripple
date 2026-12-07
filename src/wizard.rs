@@ -45,16 +45,39 @@ pub fn choose_profile(store: &Store) -> Result<Choice> {
 
 /// Asks for every field; `prev` supplies defaults.
 pub fn ask_profile(prev: &Profile) -> Result<Profile> {
-    let model_dir = path_prompt("模型目录", prev.model_dir.as_deref(), true)?
+    let model_dir = path_prompt("模型目录", prev.model_dir.as_deref(), PathKind::Dir, true)?
         .expect("required prompt returns a value");
     let draft_model = path_prompt(
         "Draft 模型目录（留空跳过）",
         prev.draft_model.as_deref(),
+        PathKind::Dir,
         false,
     )?;
 
+    // Default to the previous projector, else one found next to the model.
+    let detected_mmproj = prev
+        .mmproj
+        .clone()
+        .or_else(|| validate::find_mmproj(&model_dir));
+    let mmproj = path_prompt(
+        "视觉投影器 mmproj 文件（--mmproj，留空跳过）",
+        detected_mmproj.as_deref(),
+        PathKind::GgufFile,
+        false,
+    )?;
+
+    // --language-only conflicts with --mmproj, so only ask without a projector.
+    let language_only = mmproj.is_none()
+        && Confirm::new("仅文本模式（--language-only，不加载视觉）？")
+            .with_default(prev.language_only)
+            .prompt()?;
+
     let offline = Confirm::new("是否离线？")
         .with_default(prev.offline || prev.model.is_none())
+        .prompt()?;
+
+    let persistent_cache = Confirm::new("持久化缓存（--persistent-cache，重启后保留 SSD 缓存）？")
+        .with_default(prev.persistent_cache)
         .prompt()?;
 
     let max_memory = optional_text(
@@ -100,7 +123,10 @@ pub fn ask_profile(prev: &Profile) -> Result<Profile> {
         model: Some(model),
         model_dir: Some(model_dir),
         draft_model,
+        mmproj,
+        language_only,
         offline,
+        persistent_cache,
         max_memory,
         max_context,
         port,
@@ -171,8 +197,9 @@ fn optional_text(
             }
         })
     });
+    // Pre-filled rather than a default, so clearing the input really means "not set".
     if let Some(d) = default {
-        prompt = prompt.with_default(d);
+        prompt = prompt.with_initial_value(d);
     }
     let answer = prompt.prompt()?;
     if answer.trim().is_empty() {
@@ -181,11 +208,33 @@ fn optional_text(
     Ok(Some(check(&answer).expect("validated")))
 }
 
-/// Directory prompt with Tab completion; returns the absolute, `~`-expanded path.
-fn path_prompt(message: &str, default: Option<&str>, required: bool) -> Result<Option<String>> {
+/// What a path prompt accepts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    Dir,
+    /// A file; completion offers directories and `*.gguf` files.
+    GgufFile,
+}
+
+impl PathKind {
+    fn check(self, input: &str) -> std::result::Result<String, String> {
+        match self {
+            PathKind::Dir => validate::existing_dir(input),
+            PathKind::GgufFile => validate::existing_file(input),
+        }
+    }
+}
+
+/// Path prompt with Tab completion; returns the absolute, `~`-expanded path.
+fn path_prompt(
+    message: &str,
+    default: Option<&str>,
+    kind: PathKind,
+    required: bool,
+) -> Result<Option<String>> {
     let message = format!("{message}：");
     let mut prompt = Text::new(&message)
-        .with_autocomplete(PathCompleter)
+        .with_autocomplete(PathCompleter { kind })
         .with_help_message("Tab 补全路径，支持 ~")
         .with_validator(move |s: &str| {
             Ok(if s.trim().is_empty() {
@@ -195,28 +244,36 @@ fn path_prompt(message: &str, default: Option<&str>, required: bool) -> Result<O
                     Validation::Valid
                 }
             } else {
-                match validate::existing_dir(s) {
+                match kind.check(s) {
                     Ok(_) => Validation::Valid,
                     Err(e) => Validation::Invalid(e.into()),
                 }
             })
         });
+    // Optional paths are pre-filled so they can be cleared to skip them.
     if let Some(d) = default {
-        prompt = prompt.with_default(d);
+        prompt = if required {
+            prompt.with_default(d)
+        } else {
+            prompt.with_initial_value(d)
+        };
     }
     let answer = prompt.prompt()?;
     if answer.trim().is_empty() {
         return Ok(None);
     }
-    Ok(Some(validate::existing_dir(&answer).expect("validated")))
+    Ok(Some(kind.check(&answer).expect("validated")))
 }
 
-/// Completes directory paths, keeping the user's `~` prefix.
-#[derive(Clone, Default)]
-struct PathCompleter;
+/// Completes paths, keeping the user's `~` prefix. Directories get a trailing
+/// `/`; in `GgufFile` mode `*.gguf` files are offered too.
+#[derive(Clone)]
+struct PathCompleter {
+    kind: PathKind,
+}
 
 impl PathCompleter {
-    fn candidates(input: &str) -> Vec<String> {
+    fn candidates(&self, input: &str) -> Vec<String> {
         let (dir_part, prefix) = match input.rfind('/') {
             Some(i) => (&input[..=i], &input[i + 1..]),
             None => ("", input),
@@ -231,10 +288,22 @@ impl PathCompleter {
         };
         let mut out: Vec<String> = entries
             .flatten()
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.starts_with(prefix) && (!n.starts_with('.') || prefix.starts_with('.')))
-            .map(|n| format!("{dir_part}{n}/"))
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                if !name.starts_with(prefix) || (name.starts_with('.') && !prefix.starts_with('.'))
+                {
+                    return None;
+                }
+                let path = e.path();
+                if path.is_dir() {
+                    Some(format!("{dir_part}{name}/"))
+                } else if self.kind == PathKind::GgufFile && name.to_lowercase().ends_with(".gguf")
+                {
+                    Some(format!("{dir_part}{name}"))
+                } else {
+                    None
+                }
+            })
             .collect();
         out.sort();
         out.truncate(20);
@@ -247,7 +316,7 @@ impl Autocomplete for PathCompleter {
         if input.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(Self::candidates(input))
+        Ok(self.candidates(input))
     }
 
     fn get_completion(
@@ -258,7 +327,7 @@ impl Autocomplete for PathCompleter {
         if highlighted.is_some() {
             return Ok(highlighted);
         }
-        let cands = Self::candidates(input);
+        let cands = self.candidates(input);
         let Some(first) = cands.first() else {
             return Ok(None);
         };
@@ -286,20 +355,39 @@ mod tests {
         fs::write(dir.path().join("models-file"), "").unwrap();
         let base = format!("{}/", dir.path().display());
 
-        let got = PathCompleter::candidates(&format!("{base}mod"));
+        let dirs = PathCompleter {
+            kind: PathKind::Dir,
+        };
+        let got = dirs.candidates(&format!("{base}mod"));
         assert_eq!(
             got,
             [format!("{base}models-a/"), format!("{base}models-b/")]
         );
 
-        let mut c = PathCompleter;
+        let mut c = dirs.clone();
         let completion = c.get_completion(&format!("{base}mo"), None).unwrap();
         assert_eq!(completion, Some(format!("{base}models-")));
 
         assert!(
-            PathCompleter::candidates(&base)
+            dirs.candidates(&base)
                 .iter()
                 .all(|p| !p.contains(".hidden"))
+        );
+    }
+
+    #[test]
+    fn completes_gguf_files_for_mmproj() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("mm-dir")).unwrap();
+        fs::write(dir.path().join("mmproj-F16.gguf"), "").unwrap();
+        fs::write(dir.path().join("mm-notes.txt"), "").unwrap();
+        let base = format!("{}/", dir.path().display());
+        let files = PathCompleter {
+            kind: PathKind::GgufFile,
+        };
+        assert_eq!(
+            files.candidates(&format!("{base}mm")),
+            [format!("{base}mm-dir/"), format!("{base}mmproj-F16.gguf")]
         );
     }
 }

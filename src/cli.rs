@@ -17,7 +17,7 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// 启动模型（不带参数时进入交互模式）
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     /// 列出已保存的配置
     #[command(visible_alias = "ls")]
     List,
@@ -55,6 +55,26 @@ pub struct ServeArgs {
     /// Draft 模型目录
     #[arg(long, value_name = "PATH")]
     pub draft_model: Option<String>,
+
+    /// 视觉投影器 GGUF 文件（需配合模型目录）
+    #[arg(long, value_name = "FILE", conflicts_with = "language_only")]
+    pub mmproj: Option<String>,
+
+    /// 仅文本模式，不加载视觉（覆盖配置中的 mmproj）
+    #[arg(long, conflicts_with = "no_language_only")]
+    pub language_only: bool,
+
+    /// 覆盖配置中的仅文本模式设置
+    #[arg(long)]
+    pub no_language_only: bool,
+
+    /// 重启后保留 SSD 缓存
+    #[arg(long, conflicts_with = "no_persistent_cache")]
+    pub persistent_cache: bool,
+
+    /// 覆盖配置中的持久化缓存设置
+    #[arg(long)]
+    pub no_persistent_cache: bool,
 
     /// 离线启动
     #[arg(long, conflicts_with = "online")]

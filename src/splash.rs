@@ -1,5 +1,6 @@
 //! Turns a [`Profile`] into a `splash serve` command line and runs it.
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Result, bail};
@@ -14,11 +15,51 @@ fn splash_bin() -> String {
         .unwrap_or_else(|| "splash".into())
 }
 
+/// Locates the splash executable (a path, or a name searched in `PATH`) and
+/// fails with an install hint when it is missing.
+pub fn ensure_installed() -> Result<PathBuf> {
+    let bin = splash_bin();
+    let found = if bin.contains(std::path::MAIN_SEPARATOR) {
+        Some(PathBuf::from(&bin)).filter(|p| is_executable(p))
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(&bin))
+                .find(|p| is_executable(p))
+        })
+    };
+    match found {
+        Some(p) => Ok(p),
+        None => bail!("未找到 splash 命令（{bin}），请先安装 splash 并确认它在 PATH 中"),
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(p: &Path) -> bool {
+    p.is_file() || p.with_extension("exe").is_file()
+}
+
 /// Arguments after `splash`, starting with `serve`.
 pub fn build_args(p: &Profile) -> Result<Vec<String>> {
     let Some(model) = p.model.as_deref().filter(|m| !m.is_empty()) else {
         bail!("缺少模型 ID（--model）");
     };
+    if p.mmproj.is_some() {
+        if p.model_dir.is_none() {
+            bail!("--mmproj 需要同时指定模型目录（--model-dir）");
+        }
+        if p.language_only {
+            bail!("--mmproj 与 --language-only 不能同时使用");
+        }
+    }
     let mut args: Vec<String> = vec!["serve".into(), "--model".into(), model.into()];
     fn opt(args: &mut Vec<String>, flag: &str, v: &Option<String>) {
         if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
@@ -28,8 +69,15 @@ pub fn build_args(p: &Profile) -> Result<Vec<String>> {
     }
     opt(&mut args, "--model-dir", &p.model_dir);
     opt(&mut args, "--draft-model", &p.draft_model);
-    if p.offline {
-        args.push("--offline".into());
+    opt(&mut args, "--mmproj", &p.mmproj);
+    for (flag, on) in [
+        ("--language-only", p.language_only),
+        ("--offline", p.offline),
+        ("--persistent-cache", p.persistent_cache),
+    ] {
+        if on {
+            args.push(flag.into());
+        }
     }
     opt(&mut args, "--max-memory", &p.max_memory);
     opt(&mut args, "--max-context", &p.max_context);
@@ -116,7 +164,9 @@ mod tests {
             max_context: Some("100K".into()),
             port: Some(9000),
             served_model_name: Some("inkling".into()),
+            persistent_cache: true,
             extra_args: vec!["--no-webui".into()],
+            ..Default::default()
         }
     }
 
@@ -126,9 +176,37 @@ mod tests {
         assert_eq!(
             args.join(" "),
             "serve --model unsloth/Inkling-2-Mini-GGUF --model-dir /m --draft-model /d \
-             --offline --max-memory 16G --max-context 100K --port 9000 \
+             --offline --persistent-cache --max-memory 16G --max-context 100K --port 9000 \
              --served-model-name inkling --announce-served-name --no-webui"
         );
+    }
+
+    #[test]
+    fn vision_flags() {
+        let mut p = full();
+        p.mmproj = Some("/m/mmproj.gguf".into());
+        let args = build_args(&p).unwrap().join(" ");
+        assert!(args.contains("--draft-model /d --mmproj /m/mmproj.gguf --offline"));
+
+        p.language_only = true;
+        assert!(
+            build_args(&p).is_err(),
+            "mmproj conflicts with language-only"
+        );
+
+        p.mmproj = None;
+        let args = build_args(&p).unwrap().join(" ");
+        assert!(args.contains("--draft-model /d --language-only --offline"));
+    }
+
+    #[test]
+    fn mmproj_requires_model_dir() {
+        let p = Profile {
+            model: Some("a/b".into()),
+            mmproj: Some("/x.gguf".into()),
+            ..Default::default()
+        };
+        assert!(build_args(&p).is_err());
     }
 
     #[test]

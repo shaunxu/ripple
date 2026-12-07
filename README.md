@@ -40,14 +40,19 @@ ripple serve
 |---|---|
 | 模型目录（Tab 补全路径，支持 `~`） | `--model-dir` |
 | Draft 模型目录（可留空） | `--draft-model` |
+| 视觉投影器文件（自动检测模型目录中的 `mmproj*.gguf`，清空即跳过） | `--mmproj` |
+| 仅文本模式（只在没有 mmproj 时询问） | `--language-only` |
 | 是否离线 | `--offline` |
+| 持久化缓存（重启后保留 SSD 缓存） | `--persistent-cache` |
 | 最大内存，如 `16G`（可留空 = auto） | `--max-memory` |
 | 模型名字（默认取目录名） | `--served-model-name` + `--announce-served-name` |
 | 模型 ID（默认 `local/<目录名>`） | `--model` |
 | 端口（可留空 = 8000） | `--port` |
 | 最大上下文，如 `100K`（可留空 = auto） | `--max-context` |
 
-填完后预览命令，可选择保存为配置并立即启动。按 Esc 或 Ctrl+C 随时退出。
+带预填值的可选项，删除输入内容即表示不设置。填完后预览命令，可选择保存为配置并立即启动。按 Esc 或 Ctrl+C 随时退出。
+
+`ripple serve` 一开始会在 `PATH` 中查找 `splash`，找不到就直接报错，不会进入向导或保存配置（`--dry-run` 不检查）。
 
 ### 参数模式
 
@@ -62,8 +67,15 @@ ripple serve --model unsloth/Inkling-2-Mini-GGUF \
 # 按配置启动
 ripple serve --load inkling
 
+# 视觉模型：指定投影器，并持久化缓存
+ripple serve --model unsloth/Gemma-Vision-GGUF \
+  --model-dir ~/huggingface/Gemma-Vision-GGUF \
+  --mmproj ~/huggingface/Gemma-Vision-GGUF/mmproj-F16.gguf \
+  --persistent-cache --save vision
+
 # 本次临时覆盖参数（不写回配置）
 ripple serve --load inkling --max-memory 24G --online
+ripple serve --load vision --language-only --no-persistent-cache   # --language-only 会忽略配置里的 mmproj
 
 # '--' 之后的参数原样传给 splash serve
 ripple serve --load inkling -- --no-webui --port 9000

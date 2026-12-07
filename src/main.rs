@@ -19,7 +19,7 @@ use profile::{Profile, Store};
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Serve(args) => serve(args),
+        Command::Serve(args) => serve(*args),
         Command::List => list(),
         Command::Rm { name, yes } => remove(&name, yes),
     };
@@ -45,6 +45,11 @@ fn interactive() -> bool {
 }
 
 fn serve(args: ServeArgs) -> Result<()> {
+    // Fail before any prompt or save when splash is missing; a dry run only
+    // prints the command, so it works without splash.
+    if !args.dry_run {
+        splash::ensure_installed()?;
+    }
     let mut store = Store::load()?;
 
     if args.is_bare() {
@@ -99,6 +104,24 @@ fn apply_overrides(p: &mut Profile, args: &ServeArgs) -> Result<()> {
     if let Some(v) = &args.draft_model {
         p.draft_model = Some(validate::existing_dir(v).map_err(to_err)?);
     }
+    // --mmproj and --language-only override each other's saved value.
+    if let Some(v) = &args.mmproj {
+        p.mmproj = Some(validate::existing_file(v).map_err(to_err)?);
+        p.language_only = false;
+    }
+    if args.language_only {
+        p.language_only = true;
+        p.mmproj = None;
+    }
+    if args.no_language_only {
+        p.language_only = false;
+    }
+    if args.persistent_cache {
+        p.persistent_cache = true;
+    }
+    if args.no_persistent_cache {
+        p.persistent_cache = false;
+    }
     if args.offline {
         p.offline = true;
     }
@@ -119,11 +142,16 @@ fn apply_overrides(p: &mut Profile, args: &ServeArgs) -> Result<()> {
     }
     p.extra_args.extend(args.extra.iter().cloned());
 
-    // Directories in a saved profile may have moved since it was saved.
+    // Paths in a saved profile may have moved since it was saved.
     for dir in [&p.model_dir, &p.draft_model].into_iter().flatten() {
         if !std::path::Path::new(dir).is_dir() {
             bail!("目录不存在: {dir}");
         }
+    }
+    if let Some(f) = &p.mmproj
+        && !std::path::Path::new(f).is_file()
+    {
+        bail!("文件不存在: {f}");
     }
     Ok(())
 }
